@@ -3,11 +3,13 @@ import { computed, ref, watch } from "vue";
 import {
   calculateFreebetHedge,
   calculateRiskfreeHedge,
+  calculateSurebet,
   type FreebetMarketType,
   type FreebetOutcome,
+  type SurebetStakeMode,
 } from "./calculator";
 
-type CalculatorType = "freebet" | "riskfree";
+type CalculatorType = "freebet" | "riskfree" | "surebet";
 
 const calculatorType = ref<CalculatorType>("freebet");
 const marketType = ref<FreebetMarketType>("three");
@@ -36,10 +38,44 @@ const qualifyingOdds = ref({
 });
 const freebetRtp = ref(70);
 
+const surebetStakeMode = ref<SurebetStakeMode>("fixed");
+const surebetFixedOutcome = ref<FreebetOutcome>("1");
+const surebetStakes = ref<Record<SurebetStakeMode, Record<FreebetMarketType, number>>>({
+  fixed: {
+    two: 100,
+    three: 100,
+  },
+  total: {
+    two: 200,
+    three: 300,
+  },
+});
+const surebetStake = computed({
+  get: () => surebetStakes.value[surebetStakeMode.value][marketType.value],
+  set: (value: number) => {
+    surebetStakes.value[surebetStakeMode.value][marketType.value] = value;
+  },
+});
+
+const surebetOddsByMarket = ref<Record<FreebetMarketType, Record<FreebetOutcome, number>>>({
+  two: {
+    "1": 1.95,
+    X: 3.6,
+    "2": 1.95,
+  },
+  three: {
+    "1": 2.95,
+    X: 2.95,
+    "2": 2.95,
+  },
+});
+const surebetOdds = computed(() => surebetOddsByMarket.value[marketType.value]);
+
 watch(marketType, (type) => {
   if (type === "two") {
     if (freebetOutcome.value === "X") freebetOutcome.value = "1";
     if (qualifyingOutcome.value === "X") qualifyingOutcome.value = "1";
+    if (surebetFixedOutcome.value === "X") surebetFixedOutcome.value = "1";
   }
 });
 
@@ -107,6 +143,36 @@ const riskfreeResult = computed(() => {
   );
 });
 
+const surebetError = computed(() => {
+  if (!Number.isFinite(surebetStake.value) || surebetStake.value <= 0) {
+    return "Stake size must be greater than 0.";
+  }
+
+  if (surebetStakeMode.value === "fixed" && !outcomes.value.includes(surebetFixedOutcome.value)) {
+    return "Select a valid fixed outcome.";
+  }
+
+  const odds = outcomes.value.map((outcome) => surebetOdds.value[outcome]);
+
+  if (!odds.every((value) => Number.isFinite(value) && value > 1)) {
+    return "All market odds must be greater than 1.";
+  }
+
+  return "";
+});
+
+const surebetResult = computed(() => {
+  if (surebetError.value) return null;
+
+  return calculateSurebet(
+    surebetStake.value,
+    surebetStakeMode.value,
+    surebetFixedOutcome.value,
+    surebetOdds.value,
+    marketType.value,
+  );
+});
+
 const valueClass = (value: number): "positive" | "negative" =>
   value >= 0 ? "positive" : "negative";
 </script>
@@ -122,6 +188,7 @@ const valueClass = (value: number): "positive" | "negative" =>
           <select v-model="calculatorType">
             <option value="freebet">Freebet Hedge (SNR)</option>
             <option value="riskfree">Risk Free Hedge</option>
+            <option value="surebet">Surebet</option>
           </select>
         </label>
 
@@ -164,7 +231,7 @@ const valueClass = (value: number): "positive" | "negative" =>
           </label>
         </template>
 
-        <template v-else>
+        <template v-else-if="calculatorType === 'riskfree'">
           <label>
             Qualifying bet outcome
             <select v-model="qualifyingOutcome">
@@ -197,6 +264,45 @@ const valueClass = (value: number): "positive" | "negative" =>
           <label>
             Freebet value returned (%)
             <input v-model.number="freebetRtp" type="number" min="0" max="100" step="1" />
+          </label>
+        </template>
+
+        <template v-else>
+          <label>
+            Stake mode
+            <select v-model="surebetStakeMode">
+              <option value="fixed">Fixed stake on outcome</option>
+              <option value="total">Total stake</option>
+            </select>
+          </label>
+
+          <label v-if="surebetStakeMode === 'fixed'">
+            Fixed outcome
+            <select v-model="surebetFixedOutcome">
+              <option v-for="outcome in outcomes" :key="outcome" :value="outcome">
+                {{ outcomeLabel(outcome) }}
+              </option>
+            </select>
+          </label>
+
+          <label>
+            {{ surebetStakeMode === "total" ? "Total stake (kr.)" : "Fixed stake (kr.)" }}
+            <input v-model.number="surebetStake" type="number" min="0.01" step="0.01" />
+          </label>
+
+          <label>
+            Odds — 1
+            <input v-model.number="surebetOdds['1']" type="number" min="1.01" step="0.01" />
+          </label>
+
+          <label v-if="marketType === 'three'">
+            Odds — X
+            <input v-model.number="surebetOdds.X" type="number" min="1.01" step="0.01" />
+          </label>
+
+          <label>
+            Odds — 2
+            <input v-model.number="surebetOdds['2']" type="number" min="1.01" step="0.01" />
           </label>
         </template>
       </section>
@@ -263,7 +369,7 @@ const valueClass = (value: number): "positive" | "negative" =>
           </template>
         </template>
 
-        <template v-else>
+        <template v-else-if="calculatorType === 'riskfree'">
           <p v-if="riskfreeError" class="error-message" role="alert">
             {{ riskfreeError }}
           </p>
@@ -320,6 +426,71 @@ const valueClass = (value: number): "positive" | "negative" =>
                       ? "(qualifying bet wins)"
                       : "(free bet unlocked)"
                   }}
+                </span>
+
+                <span class="value" :class="valueClass(item.net)">
+                  {{ item.net.toFixed(2) }} kr.
+                </span>
+              </div>
+            </section>
+          </template>
+        </template>
+
+        <template v-else>
+          <p v-if="surebetError" class="error-message" role="alert">
+            {{ surebetError }}
+          </p>
+
+          <template v-else-if="surebetResult">
+            <section class="summary" aria-label="Surebet summary">
+              <h2>Surebet summary</h2>
+
+              <div class="row highlight">
+                <span class="label">Guaranteed profit</span>
+                <span class="value" :class="valueClass(surebetResult.guaranteedProfit)">
+                  {{ surebetResult.guaranteedProfit.toFixed(2) }} kr.
+                </span>
+              </div>
+
+              <div class="row highlight">
+                <span class="label">ROI</span>
+                <span class="value" :class="valueClass(surebetResult.roi)">
+                  {{ (surebetResult.roi * 100).toFixed(2) }}%
+                </span>
+              </div>
+
+              <div class="row">
+                <span class="label">Total stake</span>
+                <span class="value"> {{ surebetResult.totalStake.toFixed(2) }} kr. </span>
+              </div>
+
+              <div class="row">
+                <span class="label">Market margin</span>
+                <span class="value">
+                  {{ (surebetResult.impliedProbability * 100).toFixed(2) }}%
+                </span>
+              </div>
+            </section>
+
+            <section class="breakdown">
+              <h2>Stakes</h2>
+
+              <div v-for="outcome in outcomes" :key="outcome" class="row">
+                <span class="label">
+                  {{ outcomeLabel(outcome) }}
+                  (odds {{ surebetResult.odds[outcome].toFixed(2) }})
+                </span>
+
+                <span class="value"> {{ surebetResult.stakes[outcome]!.toFixed(2) }} kr. </span>
+              </div>
+            </section>
+
+            <section class="breakdown">
+              <h2>Net result by outcome</h2>
+
+              <div v-for="item in surebetResult.results" :key="item.outcome" class="row">
+                <span class="label">
+                  {{ outcomeLabel(item.outcome) }}
                 </span>
 
                 <span class="value" :class="valueClass(item.net)">
