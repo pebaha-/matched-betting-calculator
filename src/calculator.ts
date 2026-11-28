@@ -167,3 +167,68 @@ export function calculateRiskfreeHedge(
 function roundCurrency(value: number): number {
   return Math.round(value * 100) / 100;
 }
+
+export type SurebetStakeMode = "total" | "fixed";
+
+export interface SurebetOutcomeResult {
+  outcome: FreebetOutcome;
+  net: number;
+}
+
+export interface SurebetResult {
+  odds: Record<FreebetOutcome, number>;
+  stakes: Partial<Record<FreebetOutcome, number>>;
+  totalStake: number;
+  guaranteedProfit: number;
+  roi: number;
+  impliedProbability: number;
+  results: SurebetOutcomeResult[];
+}
+
+export function calculateSurebet(
+  stake: number,
+  stakeMode: SurebetStakeMode,
+  fixedOutcome: FreebetOutcome,
+  odds: Record<FreebetOutcome, number>,
+  marketType: FreebetMarketType,
+): SurebetResult {
+  const activeOutcomes: FreebetOutcome[] = marketType === "two" ? ["1", "2"] : ["1", "X", "2"];
+
+  const impliedProbability = activeOutcomes.reduce((sum, outcome) => sum + 1 / odds[outcome], 0);
+
+  const stakes: Partial<Record<FreebetOutcome, number>> = {};
+
+  if (stakeMode === "fixed") {
+    const targetPayout = stake * odds[fixedOutcome];
+    for (const outcome of activeOutcomes) {
+      stakes[outcome] = outcome === fixedOutcome ? stake : targetPayout / odds[outcome];
+    }
+  } else {
+    for (const outcome of activeOutcomes) {
+      stakes[outcome] = (stake * (1 / odds[outcome])) / impliedProbability;
+    }
+  }
+
+  const totalStake = activeOutcomes.reduce((sum, outcome) => sum + (stakes[outcome] ?? 0), 0);
+
+  const results: SurebetOutcomeResult[] = activeOutcomes.map((outcome) => {
+    const payout = (stakes[outcome] ?? 0) * odds[outcome];
+    return {
+      outcome,
+      net: payout - totalStake,
+    };
+  });
+
+  const guaranteedProfit = Math.min(...results.map((r) => r.net));
+  const roi = totalStake > 0 ? guaranteedProfit / totalStake : 0;
+
+  return {
+    odds,
+    stakes,
+    totalStake,
+    guaranteedProfit,
+    roi,
+    impliedProbability,
+    results,
+  };
+}
